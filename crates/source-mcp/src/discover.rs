@@ -82,6 +82,7 @@ fn run_quiet(program: &str, args: &[&str], timeout: Duration) -> Option<Output> 
 }
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+const PORT_KNOCK_TIMEOUT: Duration = Duration::from_millis(400);
 
 fn adb_wlan_ips() -> Vec<String> {
     let out = run_quiet(
@@ -201,24 +202,41 @@ fn discover_subnet(seed_host: &str, token: &str, port: u16, timeout_s: f64) -> V
     let Some(prefix) = subnet_prefix(seed_host) else {
         return Vec::new();
     };
-    let mut hits = Vec::new();
-    for last in 1u8..=254 {
-        let ip = format!("{prefix}.{last}");
-        if ip == seed_host {
-            continue;
-        }
-        let url = mcp_url_for(&ip, port);
-        if probe_mcp(&url, token, timeout_s.min(1.5)) {
-            hits.push(json!({
-                "host": ip,
-                "port": port,
-                "mcp_url": url,
-                "via": "subnet",
-            }));
-            break;
-        }
-    }
-    hits
+    let ips: Vec<String> = (1u8..=254)
+        .map(|last| format!("{prefix}.{last}"))
+        .filter(|ip| ip != seed_host)
+        .collect();
+    first_mcp_hit(&open_hosts(&ips, port), token, port, timeout_s, "subnet")
+}
+
+/// TCP-connect every candidate at once; keep those with `port` open (input order).
+fn open_hosts(ips: &[String], port: u16) -> Vec<String> {
+    let handles: Vec<_> = ips
+        .iter()
+        .cloned()
+        .map(|ip| {
+            std::thread::spawn(move || {
+                let addr = format!("{ip}:{port}")
+                    .parse::<std::net::SocketAddr>()
+                    .ok()?;
+                std::net::TcpStream::connect_timeout(&addr, PORT_KNOCK_TIMEOUT)
+                    .ok()
+                    .map(|_| ip)
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .filter_map(|h| h.join().ok().flatten())
+        .collect()
+}
+
+fn first_mcp_hit(open: &[String], token: &str, port: u16, timeout_s: f64, via: &str) -> Vec<Value> {
+    open.iter()
+        .map(|ip| (ip, mcp_url_for(ip, port)))
+        .find(|(_, url)| probe_mcp(url, token, timeout_s.min(1.5)))
+        .map(|(ip, url)| vec![json!({"host": ip, "port": port, "mcp_url": url, "via": via})])
+        .unwrap_or_default()
 }
 
 pub(crate) fn parse_arp_text(text: &str) -> Vec<String> {
@@ -260,27 +278,7 @@ fn arp_ips() -> Vec<String> {
 }
 
 fn discover_arp(token: &str, port: u16, timeout_s: f64) -> Vec<Value> {
-    let ips = arp_ips();
-    let mut hits = Vec::new();
-    for ip in ips {
-        let Ok(addr) = format!("{ip}:{port}").parse::<std::net::SocketAddr>() else {
-            continue;
-        };
-        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err() {
-            continue;
-        }
-        let url = mcp_url_for(&ip, port);
-        if probe_mcp(&url, token, timeout_s.min(1.0)) {
-            hits.push(json!({
-                "host": ip,
-                "port": port,
-                "mcp_url": url,
-                "via": "arp",
-            }));
-            break;
-        }
-    }
-    hits
+    first_mcp_hit(&open_hosts(&arp_ips(), port), token, port, timeout_s, "arp")
 }
 
 pub fn discover_all(token: &str, timeout_s: f64) -> Vec<Value> {
@@ -584,7 +582,10 @@ pub fn write_defaults(discovery: &Value, path: &Path) -> Result<(), PortError> {
                 token: token.to_string(),
                 web_api: Some(web_api.to_string()),
                 last_seen: Some(now.clone()),
-                note: discovery.get("via").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                note: discovery
+                    .get("via")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
             },
         );
     }
@@ -643,4 +644,3 @@ router (192.168.1.1) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]
         assert_eq!(ips, vec!["10.0.0.1", "192.168.1.1"]);
     }
 }
-

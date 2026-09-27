@@ -82,6 +82,11 @@ change never requires editing agent configs.
 the bridge rather than updating the IP. Bridge logs go to the agent's MCP stderr log
 (`[mcp-bridge] phone moved: A -> B`). Do **not** ask the user to hand-edit the IP.
 
+Phone MCP switch off / app killed: the bridge still answers `initialize` + `tools/list` from
+`temp/mcp_bridge_cache.json` (last good session), so the agent keeps the legado tools; tool calls
+return `phone MCP unreachable … check the 阅读 app MCP switch` (rescan at most every 30s) and work
+again as soon as the user turns MCP back on — no agent restart needed.
+
 ### Tools
 
 | Tool | Use |

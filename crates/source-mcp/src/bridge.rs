@@ -5,22 +5,33 @@
 //! the endpoint in `config/mcp_defaults.json`; when the phone is unreachable the
 //! bridge runs `ensure_reachable` (remembered endpoints → adb/ARP/subnet scan),
 //! replays the client's `initialize` on the new address and retries once.
+//!
+//! While the phone is offline (MCP switch off, app killed) the bridge answers
+//! `initialize` / `tools/list` from the last good session cached under `temp/`,
+//! so agents keep the legado tools and calls work again once the phone is back.
 
+use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use source_types::PortError;
 
 use crate::discover::{ensure_reachable, probe_mcp};
 use crate::endpoint::McpEndpoint;
+use crate::root::repo_root;
 use crate::timeouts::McpTimeouts;
 
 const PROBE_TIMEOUT_S: f64 = 2.0;
 const DISCOVER_TIMEOUT_S: f64 = 3.0;
+/// After a failed rediscovery, fail fast instead of rescanning on every call.
+const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+/// Methods answered from cache when the phone is unreachable.
+const CACHED_METHODS: [&str; 2] = ["initialize", "tools/list"];
+const OFFLINE_HINT: &str = "check the 阅读 app MCP switch";
 
 #[derive(Debug)]
 enum SendErr {
@@ -47,6 +58,10 @@ pub struct Bridge {
     timeout: Duration,
     rediscover: Box<Rediscover>,
     probe: Box<Probe>,
+    last_failed_discovery: Mutex<Option<Instant>>,
+    /// `{method: result}` from the last good session; persisted when `cache_path` is set.
+    cache: Mutex<Value>,
+    cache_path: Option<PathBuf>,
 }
 
 impl Bridge {
@@ -58,12 +73,24 @@ impl Bridge {
         let endpoint = McpEndpoint::load_path(path)
             .unwrap_or_else(|_| McpEndpoint::new("http://127.0.0.1:1236/mcp", "1234"));
         let owned: PathBuf = path.to_path_buf();
-        Self::new(
+        let cache_path = repo_root()
+            .ok()
+            .map(|r| r.join("temp").join("mcp_bridge_cache.json"));
+        let mut bridge = Self::new(
             endpoint,
             timeout,
             Box::new(move || ensure_reachable(Some(&owned), DISCOVER_TIMEOUT_S)),
             Box::new(|ep| probe_mcp(&ep.mcp_url, &ep.token, PROBE_TIMEOUT_S)),
-        )
+        );
+        if let Some(p) = cache_path {
+            let loaded = fs::read_to_string(&p)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .filter(Value::is_object);
+            *bridge.cache.get_mut().expect("cache lock") = loaded.unwrap_or_else(|| json!({}));
+            bridge.cache_path = Some(p);
+        }
+        bridge
     }
 
     fn new(
@@ -82,6 +109,9 @@ impl Bridge {
             timeout,
             rediscover,
             probe,
+            last_failed_discovery: Mutex::new(None),
+            cache: Mutex::new(json!({})),
+            cache_path: None,
         }
     }
 
@@ -97,19 +127,71 @@ impl Bridge {
         }
         let body = msg.to_string();
         let (ep, session, generation) = self.snapshot();
-        match self.post(&ep, session.as_deref(), &body) {
-            Ok(out) => self.accept(out, generation),
+        let result = match self.post(&ep, session.as_deref(), &body) {
+            Ok(out) => Ok(self.accept(out, generation)),
             Err(first) => match self.recover(generation, &first, method == "initialize") {
                 Ok(()) => {
                     let (ep, session, generation) = self.snapshot();
-                    match self.post(&ep, session.as_deref(), &body) {
-                        Ok(out) => self.accept(out, generation),
-                        Err(e) => error_reply(msg, &describe(&e)),
-                    }
+                    self.post(&ep, session.as_deref(), &body)
+                        .map(|out| self.accept(out, generation))
+                        .map_err(|e| describe(&e))
                 }
-                Err(reason) => error_reply(msg, &reason),
+                Err(reason) => Err(reason),
             },
+        };
+        match result {
+            Ok(lines) => {
+                self.remember(method, &lines);
+                lines
+            }
+            Err(reason) => self
+                .offline_reply(msg, method, &reason)
+                .unwrap_or_else(|| error_reply(msg, &reason)),
         }
+    }
+
+    /// Cache the result of `initialize` / `tools/list` for offline startup.
+    fn remember(&self, method: &str, lines: &[String]) {
+        if !CACHED_METHODS.contains(&method) {
+            return;
+        }
+        let Some(result) = lines
+            .iter()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find_map(|v| v.get("result").cloned())
+        else {
+            return;
+        };
+        let mut cache = self.cache.lock().expect("cache lock");
+        if cache.get(method) == Some(&result) {
+            return;
+        }
+        cache[method] = result;
+        if let Some(p) = &self.cache_path {
+            if let Some(dir) = p.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::write(p, serde_json::to_string_pretty(&*cache).unwrap_or_default());
+        }
+    }
+
+    /// Phone unreachable: answer startup handshakes from cache so the agent keeps the tools.
+    fn offline_reply(&self, msg: &Value, method: &str, reason: &str) -> Option<Vec<String>> {
+        let id = msg.get("id").filter(|id| !id.is_null())?;
+        let cached = self.cache.lock().expect("cache lock").get(method).cloned();
+        let result = match (method, cached) {
+            ("initialize" | "tools/list", Some(r)) => r,
+            ("initialize", None) => json!({
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "legado", "version": "mcp-bridge-offline"},
+            }),
+            _ => return None,
+        };
+        eprintln!("[mcp-bridge] phone offline, answered {method} from cache: {reason}");
+        Some(vec![
+            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+        ])
     }
 
     fn snapshot(&self) -> (McpEndpoint, Option<String>, u64) {
@@ -134,18 +216,34 @@ impl Bridge {
             return Ok(()); // another request already reconnected
         }
         match err {
-            // Server answered: only an expired session is recoverable.
-            SendErr::Status(code, _) if matches!(code, 400 | 404) && c.session.is_some() => {}
+            // Server answered: only a missing/expired session is recoverable
+            // (after an offline start the bridge never got a session).
+            SendErr::Status(400 | 404, _) if !is_init => {}
             SendErr::Status(..) => return Err(describe(err)),
             SendErr::Transport(_) => {
                 if (self.probe)(&c.endpoint) {
                     // Phone still there → likely a slow tool call; never replay it blindly.
                     return Err(describe(err));
                 }
+                let mut last = self.last_failed_discovery.lock().expect("cooldown lock");
+                if last.is_some_and(|t| t.elapsed() < RETRY_COOLDOWN) {
+                    return Err(format!(
+                        "{}; phone MCP still offline, rescan after cooldown — {OFFLINE_HINT}",
+                        describe(err)
+                    ));
+                }
                 let ep = (self.rediscover)().map_err(|e| {
-                    format!("{}; rediscovery failed: {e}", describe(err))
+                    *last = Some(Instant::now());
+                    format!(
+                        "{}; rediscovery failed: {e} — {OFFLINE_HINT}",
+                        describe(err)
+                    )
                 })?;
-                eprintln!("[mcp-bridge] phone moved: {} -> {}", c.endpoint.mcp_url, ep.mcp_url);
+                *last = None;
+                eprintln!(
+                    "[mcp-bridge] phone moved: {} -> {}",
+                    c.endpoint.mcp_url, ep.mcp_url
+                );
                 c.endpoint = ep;
             }
         }
@@ -195,9 +293,10 @@ impl Bridge {
                     .map_err(|e| SendErr::Transport(format!("read body: {e}")))?;
                 Ok((sid, split_messages(&text)))
             }
-            Err(ureq::Error::Status(code, resp)) => {
-                Err(SendErr::Status(code, resp.into_string().unwrap_or_default()))
-            }
+            Err(ureq::Error::Status(code, resp)) => Err(SendErr::Status(
+                code,
+                resp.into_string().unwrap_or_default(),
+            )),
             Err(e) => Err(SendErr::Transport(e.to_string())),
         }
     }
@@ -222,7 +321,10 @@ fn split_messages(body: &str) -> Vec<String> {
 fn describe(err: &SendErr) -> String {
     match err {
         SendErr::Status(code, body) => {
-            format!("phone MCP http {code}: {}", body.chars().take(200).collect::<String>())
+            format!(
+                "phone MCP http {code}: {}",
+                body.chars().take(200).collect::<String>()
+            )
         }
         SendErr::Transport(e) => format!("phone MCP unreachable: {e}"),
     }
@@ -335,7 +437,11 @@ mod tests {
                 } else {
                     String::new()
                 };
-                let status = if reply.is_empty() { "202 Accepted" } else { "200 OK" };
+                let status = if reply.is_empty() {
+                    "202 Accepted"
+                } else {
+                    "200 OK"
+                };
                 let _ = write!(
                     s,
                     "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -421,6 +527,75 @@ mod tests {
         // reinit + initialized + retried request
         assert_eq!(hits2.load(Ordering::SeqCst), 3);
         assert!(hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn offline_start_serves_cached_handshake_then_goes_live() {
+        let (live, _) = fake_phone();
+        // first session: phone up → results get cached
+        let b = bridge_with(live, None);
+        b.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        b.handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        let cache = b.cache.lock().unwrap().clone();
+        assert_eq!(cache["tools/list"]["m"], "tools/list");
+
+        // next start: phone off → handshake answered from cache with the caller's ids
+        let off = bridge_with(dead_url(), None);
+        *off.cache.lock().unwrap() = cache;
+        let init: Value = serde_json::from_str(
+            &off.handle(&json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{}}))[0],
+        )
+        .unwrap();
+        assert_eq!(init["id"], 10);
+        assert!(init.get("result").is_some());
+        let tools: Value = serde_json::from_str(
+            &off.handle(&json!({"jsonrpc":"2.0","id":11,"method":"tools/list"}))[0],
+        )
+        .unwrap();
+        assert_eq!(tools["result"]["m"], "tools/list");
+        // real calls still report the outage
+        let call: Value = serde_json::from_str(
+            &off.handle(&json!({"jsonrpc":"2.0","id":12,"method":"tools/call"}))[0],
+        )
+        .unwrap();
+        assert!(call.get("error").is_some());
+    }
+
+    #[test]
+    fn offline_initialize_without_cache_is_synthesized() {
+        let b = bridge_with(dead_url(), None);
+        let v: Value = serde_json::from_str(
+            &b.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}))[0],
+        )
+        .unwrap();
+        assert_eq!(v["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(v["result"]["serverInfo"]["name"], "legado");
+    }
+
+    #[test]
+    fn failed_rediscovery_cools_down() {
+        let scans = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&scans);
+        let b = Bridge::new(
+            McpEndpoint::new(dead_url(), "1234"),
+            Duration::from_secs(5),
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Err(PortError::Transient("nothing found".into()))
+            }),
+            Box::new(|_| false),
+        );
+        for id in 0..3 {
+            let v: Value = serde_json::from_str(
+                &b.handle(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call"}))[0],
+            )
+            .unwrap();
+            assert!(v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("MCP switch"));
+        }
+        assert_eq!(scans.load(Ordering::SeqCst), 1);
     }
 
     #[test]
