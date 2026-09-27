@@ -1485,6 +1485,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "source_mcp_shim"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "source_migrate"
 version = "0.1.0"
 dependencies = [

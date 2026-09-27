@@ -1,0 +1,17 @@
+[package]
+name = "source_mcp_shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# Tiny long-lived stdio MCP server that agent configs launch. It holds no logic:
+# every message is handed to a fresh `source-cli mcp relay`, so reinstalling
+# source-cli takes effect on the next call without restarting the agent.
+# Keep this crate minimal — changing it is the only thing that needs an MCP reconnect.
+[[bin]]
+name = "legado-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }

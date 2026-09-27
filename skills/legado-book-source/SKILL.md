@@ -66,20 +66,25 @@ surface named `legado` (server may appear as `legado` / `user-legado`).
 - **Create new sources / 找站:** `docs/guides/book-source-discovery.md` + `source-cli site-probe`
 - **Repair failures:** skill **`legado-book-source-repair`** + `source-cli repair` (not ad-hoc Python)
 
-Config locations — every agent launches the **stdio bridge** `source-cli mcp bridge` instead of a
-LAN URL. The bridge reads `mcp_defaults.json`, and when the phone is unreachable it re-discovers
-(remembered endpoints → adb/ARP/subnet), rewrites the SOT and replays `initialize` — so a DHCP
-change never requires editing agent configs.
+Config locations — every agent launches the tiny shim **`legado-mcp`** (crate `source-mcp-shim`,
+installed to `~/.cargo/bin/legado-mcp.exe`) instead of a LAN URL. The shim runs
+`source-cli mcp relay` once per message; relay reads `mcp_defaults.json`, and when the phone is
+unreachable it re-discovers (remembered endpoints → adb/ARP/subnet), rewrites the SOT and replays
+`initialize`. So a DHCP change never requires editing agent configs, and a reinstalled source-cli
+(`cargo install --path crates/source-cli --force`) is used on the **next call — no agent restart,
+no `/mcp` reconnect**, and the running agent never locks `source-cli.exe`. Only changing the shim
+crate itself needs one reconnect. Session / replayed init / rescan cooldown live in
+`temp/mcp_bridge_state.json`. (`source-cli mcp bridge` is the older long-lived variant; not used in configs.)
 
 | Agent | Config (`legado` entry) |
 |-------|--------|
-| Claude Code | `~/.claude.json` → `mcpServers.legado` = `{"type":"stdio","command":"<~/.cargo/bin/source-cli.exe>","args":["mcp","bridge"]}` |
-| Cursor | `~/.cursor/mcp.json` → `mcpServers.legado` = `{"command":"<source-cli.exe>","args":["mcp","bridge"]}` |
-| Codex | `~/.codex/config.toml` → `[mcp_servers.legado]` `command = '<source-cli.exe>'`, `args = ["mcp", "bridge"]` |
+| Claude Code | `~/.claude.json` → `mcpServers.legado` = `{"type":"stdio","command":"<~/.cargo/bin/legado-mcp.exe>","args":[]}` |
+| Cursor | `~/.cursor/mcp.json` → `mcpServers.legado` = `{"command":"<legado-mcp.exe>","args":[]}` |
+| Codex | `~/.codex/config.toml` → `[mcp_servers.legado]` `command = '<legado-mcp.exe>'`, `args = []` |
 | Hermes | `%LOCALAPPDATA%/hermes/config.yaml` → `mcp_servers.legado` (same command/args if added) |
 
-`discover --sync-cursor` leaves bridge entries alone. If an agent still has a `url:` entry, switch it to
-the bridge rather than updating the IP. Bridge logs go to the agent's MCP stderr log
+`discover --sync-cursor` leaves command entries alone. If an agent still has a `url:` entry, switch it to
+`legado-mcp` rather than updating the IP. Bridge logs go to the agent's MCP stderr log
 (`[mcp-bridge] phone moved: A -> B`). Do **not** ask the user to hand-edit the IP.
 
 Phone MCP switch off / app killed: the bridge still answers `initialize` + `tools/list` from

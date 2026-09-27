@@ -2,7 +2,8 @@
 
 use crate::cli_subs::McpSub;
 use source_mcp::{
-    probe_mcp, repo_root, run_stdio_bridge, sync_cursor_mcp_json, McpEndpoint, McpEndpointRecord,
+    probe_mcp, relay_once, repo_root, run_stdio_bridge, sync_cursor_mcp_json, McpEndpoint,
+    McpEndpointRecord,
 };
 use std::process::ExitCode;
 
@@ -133,6 +134,24 @@ pub fn run_mcp(cmd: McpSub) -> ExitCode {
             }
             eprintln!("All remembered endpoints are unreachable.");
             ExitCode::from(1)
+        }
+        McpSub::Relay => {
+            let mut raw = String::new();
+            if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw) {
+                eprintln!("[mcp-relay] stdin: {e}");
+                return ExitCode::from(1);
+            }
+            let msg: serde_json::Value = match serde_json::from_str(raw.trim()) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[mcp-relay] bad JSON-RPC message: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            for line in relay_once(&path, &msg) {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
         }
         McpSub::Bridge => match run_stdio_bridge(&path) {
             Ok(()) => ExitCode::SUCCESS,

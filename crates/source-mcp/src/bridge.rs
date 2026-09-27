@@ -9,13 +9,21 @@
 //! While the phone is offline (MCP switch off, app killed) the bridge answers
 //! `initialize` / `tools/list` from the last good session cached under `temp/`,
 //! so agents keep the legado tools and calls work again once the phone is back.
+//!
+//! Two ways to run it:
+//! - `legado-mcp` shim (crate `source-mcp-shim`, what agent configs launch) spawns
+//!   `source-cli mcp relay` once per message → [`relay_once`]. Session, replayed
+//!   `initialize` and the rescan cooldown live in `temp/mcp_bridge_state.json`, so a
+//!   freshly `cargo install`ed source-cli is used on the very next call and the exe
+//!   is never held open.
+//! - `source-cli mcp bridge` → [`run_stdio_bridge`], one long-lived process.
 
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use source_types::PortError;
@@ -58,10 +66,12 @@ pub struct Bridge {
     timeout: Duration,
     rediscover: Box<Rediscover>,
     probe: Box<Probe>,
-    last_failed_discovery: Mutex<Option<Instant>>,
+    last_failed_discovery: Mutex<Option<SystemTime>>,
     /// `{method: result}` from the last good session; persisted when `cache_path` is set.
     cache: Mutex<Value>,
     cache_path: Option<PathBuf>,
+    /// Session / init / cooldown shared across `relay` processes.
+    state_path: Option<PathBuf>,
 }
 
 impl Bridge {
@@ -73,9 +83,8 @@ impl Bridge {
         let endpoint = McpEndpoint::load_path(path)
             .unwrap_or_else(|_| McpEndpoint::new("http://127.0.0.1:1236/mcp", "1234"));
         let owned: PathBuf = path.to_path_buf();
-        let cache_path = repo_root()
-            .ok()
-            .map(|r| r.join("temp").join("mcp_bridge_cache.json"));
+        let temp = repo_root().ok().map(|r| r.join("temp"));
+        let cache_path = temp.as_ref().map(|t| t.join("mcp_bridge_cache.json"));
         let mut bridge = Self::new(
             endpoint,
             timeout,
@@ -90,7 +99,48 @@ impl Bridge {
             *bridge.cache.get_mut().expect("cache lock") = loaded.unwrap_or_else(|| json!({}));
             bridge.cache_path = Some(p);
         }
+        bridge.state_path = temp.map(|t| t.join("mcp_bridge_state.json"));
         bridge
+    }
+
+    /// Pick up session / init / cooldown left by earlier relay processes.
+    fn load_state(&self) {
+        let Some(state) = self.state_path.as_ref().and_then(|p| read_json(p)) else {
+            return;
+        };
+        {
+            let mut c = self.conn.lock().expect("conn lock");
+            // A session only belongs to the endpoint that issued it.
+            if state["mcp_url"].as_str() == Some(c.endpoint.mcp_url.as_str()) {
+                c.session = state["session"].as_str().map(str::to_string);
+            }
+        }
+        if state["init"].is_object() {
+            *self.init.lock().expect("init lock") = Some(state["init"].clone());
+        }
+        *self.last_failed_discovery.lock().expect("cooldown lock") = state["last_failed_discovery"]
+            .as_u64()
+            .map(|secs| UNIX_EPOCH + Duration::from_secs(secs));
+    }
+
+    fn save_state(&self) {
+        let Some(p) = &self.state_path else {
+            return;
+        };
+        let (ep, session, _) = self.snapshot();
+        let failed = self
+            .last_failed_discovery
+            .lock()
+            .expect("cooldown lock")
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        let state = json!({
+            "mcp_url": ep.mcp_url,
+            "session": session,
+            "init": self.init.lock().expect("init lock").clone(),
+            "last_failed_discovery": failed,
+        });
+        write_json_atomic(p, &state);
     }
 
     fn new(
@@ -112,6 +162,7 @@ impl Bridge {
             last_failed_discovery: Mutex::new(None),
             cache: Mutex::new(json!({})),
             cache_path: None,
+            state_path: None,
         }
     }
 
@@ -168,10 +219,7 @@ impl Bridge {
         }
         cache[method] = result;
         if let Some(p) = &self.cache_path {
-            if let Some(dir) = p.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(p, serde_json::to_string_pretty(&*cache).unwrap_or_default());
+            write_json_atomic(p, &cache);
         }
     }
 
@@ -226,14 +274,14 @@ impl Bridge {
                     return Err(describe(err));
                 }
                 let mut last = self.last_failed_discovery.lock().expect("cooldown lock");
-                if last.is_some_and(|t| t.elapsed() < RETRY_COOLDOWN) {
+                if last.is_some_and(|t| t.elapsed().is_ok_and(|e| e < RETRY_COOLDOWN)) {
                     return Err(format!(
                         "{}; phone MCP still offline, rescan after cooldown — {OFFLINE_HINT}",
                         describe(err)
                     ));
                 }
                 let ep = (self.rediscover)().map_err(|e| {
-                    *last = Some(Instant::now());
+                    *last = Some(SystemTime::now());
                     format!(
                         "{}; rediscovery failed: {e} — {OFFLINE_HINT}",
                         describe(err)
@@ -341,6 +389,35 @@ fn error_reply(msg: &Value, reason: &str) -> Vec<String> {
         .to_string()],
         _ => Vec::new(),
     }
+}
+
+fn read_json(p: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(p).ok()?;
+    serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// tmp + rename so concurrent relay processes never read a half-written file.
+fn write_json_atomic(p: &Path, v: &Value) {
+    if let Some(dir) = p.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+    if fs::write(&tmp, serde_json::to_string_pretty(v).unwrap_or_default()).is_ok()
+        && fs::rename(&tmp, p).is_err()
+    {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Handle exactly one JSON-RPC message (used by the `legado-mcp` shim per message).
+pub fn relay_once(path: &Path, msg: &Value) -> Vec<String> {
+    let bridge = Bridge::from_defaults(path);
+    bridge.load_state();
+    let replies = bridge.handle(msg);
+    bridge.save_state();
+    replies
 }
 
 /// Serve stdin → phone → stdout until stdin closes. Logs go to stderr only.
@@ -559,6 +636,34 @@ mod tests {
         )
         .unwrap();
         assert!(call.get("error").is_some());
+    }
+
+    #[test]
+    fn relay_state_survives_between_processes() {
+        let (live, _) = fake_phone();
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+
+        let mut first = bridge_with(live.clone(), None);
+        first.state_path = Some(state.clone());
+        first.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"x":1}}));
+        *first.last_failed_discovery.lock().unwrap() = Some(SystemTime::now());
+        first.save_state();
+
+        // next relay process: same endpoint → reuses session, init and cooldown
+        let mut second = bridge_with(live, None);
+        second.state_path = Some(state.clone());
+        second.load_state();
+        assert_eq!(second.snapshot().1.as_deref(), Some("s1"));
+        assert_eq!(second.init.lock().unwrap().as_ref().unwrap()["params"]["x"], 1);
+        assert!(second.last_failed_discovery.lock().unwrap().is_some());
+
+        // phone moved → the old session must not be sent to the new address
+        let mut third = bridge_with(dead_url(), None);
+        third.state_path = Some(state);
+        third.load_state();
+        assert!(third.snapshot().1.is_none());
+        assert!(third.init.lock().unwrap().is_some());
     }
 
     #[test]

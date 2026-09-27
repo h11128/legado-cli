@@ -325,6 +325,9 @@ pub enum McpSub {
     /// stdio MCP server that forwards to the phone and re-discovers it when its IP changes.
     /// Agent configs point here (`command: source-cli, args: [mcp, bridge]`) instead of a LAN URL.
     Bridge,
+    /// Handle ONE JSON-RPC message from stdin and print the replies (spawned per
+    /// message by the `legado-mcp` shim, so a reinstalled source-cli applies immediately).
+    Relay,
 }
 
 #[derive(Subcommand)]
