@@ -1,0 +1,18 @@
+# Work Context
+
+Book-source repair is active across this repo + `E:/Projects/legado`.
+
+- Discipline: `.cursor/rules/book-source-repair-discipline.mdc`
+- MCP SOT: `config/mcp_defaults.json`（含 `http_timeout_s` / `debug_timeout_s` / verify 超时）
+- **CLI (only):** `source-cli` — gate / diagnose / repair / probe (`--js-engine`) / migrate / hunt / site-probe / progress / ledger / closeout / retro / discover / check / queue / wave / bench / deep-wave / search-wave / goal15 / serial / source / claim / cache / parity
+- **Discovery:** `docs/guides/book-source-discovery.md` + `source-cli site-probe --preset publish`
+- **Create path:** `docs/guides/book-source-create.md`；`source scaffold`（笔趣阁 MVP）；`source push --file`（claims deep_active）；`check clear-cookies`（CLI SOT，勿依赖 Cursor MCP 目录）；`source-cli install` → PATH；binary fallback `crates/target/debug/source-cli.exe`
+- **Cutover:** 2026-07-28 full Rust — **no Python repair scripts** in repo
+- Channel lock: `source-cli check channel`（死锁自动清；卡死用 `--force-clear`）
+- **Hang guard:** `serial --url-timeout-s 120` 默认子进程杀挂；禁长 Await 整批；心跳 `temp/full_fix/serial_heartbeat.json`；MCP 超时见 mcp_defaults.json
+- **Deep anti-stall:** `diagnose`/`repair`/**`source push`**/IDE `save_source` hook claim `deep_active`；未 seal 时 `progress next`/`closeout pending` 拒绝；stop + afterMCP hooks 催 close-out；diagnose Search 层自动嗅 HTTP log 搜索间隔；见 discipline §14b / §21–23
+- Fix-agent paste: `docs/guides/fix-agent-prompt.md`
+- Never claim fixed / created without verify
+- Architecture: `docs/reference/repair-adapter-architecture.md`
+- **Per-URL close-out (repair AND create):** ledger → `retro append` → novel trap 时 SKILL **+** harness（`skill_fix=1` 强制有效 `script_fix`）→ **git commit** → 下一站。**不需用户提醒。**
+- Next queue: `source-cli progress next` after closeout pending passes
