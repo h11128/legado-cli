@@ -655,7 +655,10 @@ mod tests {
         second.state_path = Some(state.clone());
         second.load_state();
         assert_eq!(second.snapshot().1.as_deref(), Some("s1"));
-        assert_eq!(second.init.lock().unwrap().as_ref().unwrap()["params"]["x"], 1);
+        assert_eq!(
+            second.init.lock().unwrap().as_ref().unwrap()["params"]["x"],
+            1
+        );
         assert!(second.last_failed_discovery.lock().unwrap().is_some());
 
         // phone moved → the old session must not be sent to the new address

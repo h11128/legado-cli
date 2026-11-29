@@ -34,6 +34,60 @@ members = [
 ]
 default-members = ["source-cli"]
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+
+# The complexity and size lints stay at warn in this workspace: existing code has
+# 5 wildcard match arms, 4 deeply nested blocks, one struct with more than three
+# bools and a 113-line function. Fixing those changes behaviour, so they are
+# visible warnings here while the template keeps them at deny for new code.
+# ── Pedantic baseline ────────────────────────────────────────────
+pedantic = { level = "warn", priority = -1 }
+
+# ── Pedantic allow (each must have a justification) ──────────────
+module_name_repetitions = "allow"    # Deserialize types mirror the wire names
+missing_errors_doc = "allow"         # internal desktop shell, not a public API
+missing_panics_doc = "allow"         # same
+must_use_candidate = "allow"         # too noisy for internal functions
+return_self_not_must_use = "allow"   # builder pattern does not need must_use
+struct_field_names = "allow"         # field name matching struct prefix is normal
+implicit_hasher = "allow"            # no need to generalize the HashMap hasher
+
+# ── Type cast safety ─────────────────────────────────────────────
+cast_precision_loss = "allow"        # usize→f64 safe for counts < 2^52
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+
+# ── Complexity (thresholds in clippy.toml) ────────────────────────
+cognitive_complexity = "warn"
+excessive_nesting = "warn"
+too_many_lines = "warn"
+too_many_arguments = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+large_enum_variant = "warn"
+many_single_char_names = "warn"
+
+# ── API hygiene ──────────────────────────────────────────────────
+needless_pass_by_value = "warn"
+type_complexity = "warn"
+large_types_passed_by_value = "warn"
+
+# ── Concurrency / completeness ───────────────────────────────────
+await_holding_lock = "deny"
+unimplemented = "deny"
+wildcard_enum_match_arm = "warn"
+
+# ── Restriction (stricter than pedantic) ─────────────────────────
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "deny"
+manual_string_new = "warn"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

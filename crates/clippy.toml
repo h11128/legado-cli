@@ -1,0 +1,25 @@
+# Code Quality Standards — Rust clippy thresholds
+# See: docs/code-quality-standards.md §3.2
+#
+# Industry references:
+#   cognitive complexity: Google 25 / SonarQube 15
+#   function length: Clean Code 20-30 (Rust allows 100 due to syntax verbosity)
+#   max parameters: SonarQube 7
+
+# ── Complexity ────────────────────────────────────────────────────
+cognitive-complexity-threshold = 25
+too-many-lines-threshold = 100
+too-many-arguments-threshold = 7
+excessive-nesting-threshold = 6
+
+# ── Structure ─────────────────────────────────────────────────────
+type-complexity-threshold = 250
+enum-variant-size-threshold = 200
+max-fn-params-bools = 3
+max-struct-bools = 3
+single-char-binding-names-threshold = 4
+
+# ── Test relaxations ─────────────────────────────────────────────
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true

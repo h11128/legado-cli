@@ -149,11 +149,7 @@ impl McpEndpoint {
     pub fn switch_active(path: &Path, mcp_url: &str) -> Result<Self, PortError> {
         let mut cfg = Self::load_config(path)?;
         let mcp_url = mcp_url.trim();
-        let target = cfg
-            .endpoints
-            .iter()
-            .find(|e| e.mcp_url == mcp_url)
-            .cloned();
+        let target = cfg.endpoints.iter().find(|e| e.mcp_url == mcp_url).cloned();
         let (token, web_api) = if let Some(rec) = target {
             (rec.token, rec.web_api)
         } else {
@@ -244,7 +240,8 @@ mod tests {
         assert_eq!(endpoints.len(), 2);
 
         // Switch to second endpoint
-        let switched = McpEndpoint::switch_active(&path, "http://10.0.0.55:1236/mcp").expect("switch");
+        let switched =
+            McpEndpoint::switch_active(&path, "http://10.0.0.55:1236/mcp").expect("switch");
         assert_eq!(switched.mcp_url, "http://10.0.0.55:1236/mcp");
         assert_eq!(switched.token, "5678");
 
@@ -252,7 +249,8 @@ mod tests {
         assert_eq!(active.mcp_url, "http://10.0.0.55:1236/mcp");
 
         // Remove first endpoint
-        let removed = McpEndpoint::remove_endpoint(&path, "http://10.0.0.44:1236/mcp").expect("remove");
+        let removed =
+            McpEndpoint::remove_endpoint(&path, "http://10.0.0.44:1236/mcp").expect("remove");
         assert!(removed);
         let endpoints = McpEndpoint::load_endpoints(&path);
         assert_eq!(endpoints.len(), 1);

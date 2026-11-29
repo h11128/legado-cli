@@ -1,4 +1,5 @@
 [package]
+license.workspace = true
 name = "source_probe"
 version.workspace = true
 edition.workspace = true
@@ -9,3 +10,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 encoding_rs = { workspace = true }
+
+[lints]
+workspace = true

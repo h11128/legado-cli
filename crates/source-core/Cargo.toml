@@ -13,3 +13,6 @@ source_contracts = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

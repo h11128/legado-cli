@@ -19,7 +19,13 @@ pub fn run_chapter(cmd: ChapterSub) -> ExitCode {
             num,
             title,
             context,
-        } => match find_chapter(url.as_deref(), html.as_deref(), num, title.as_deref(), context) {
+        } => match find_chapter(
+            url.as_deref(),
+            html.as_deref(),
+            num,
+            title.as_deref(),
+            context,
+        ) {
             Ok(val) => {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
                 ExitCode::SUCCESS
@@ -49,8 +55,7 @@ pub fn run_chapter(cmd: ChapterSub) -> ExitCode {
 
 fn fetch_html(url: Option<&str>, file: Option<&Path>) -> Result<(String, String), String> {
     if let Some(f) = file {
-        let raw = fs::read_to_string(f)
-            .map_err(|e| format!("read file {}: {e}", f.display()))?;
+        let raw = fs::read_to_string(f).map_err(|e| format!("read file {}: {e}", f.display()))?;
         let text = raw.trim_start_matches('\u{feff}').to_string();
         let base = url.unwrap_or("http://localhost").to_string();
         return Ok((text, base));
@@ -70,10 +75,14 @@ fn fetch_html(url: Option<&str>, file: Option<&Path>) -> Result<(String, String)
     std::io::Read::read_to_end(&mut reader, &mut bytes)
         .map_err(|e| format!("read response body: {e}"))?;
 
-    let mut is_gbk = content_type.to_lowercase().contains("gbk") || content_type.to_lowercase().contains("gb2312");
+    let mut is_gbk = content_type.to_lowercase().contains("gbk")
+        || content_type.to_lowercase().contains("gb2312");
     if !is_gbk && bytes.len() > 1000 {
         let head = String::from_utf8_lossy(&bytes[..1000.min(bytes.len())]).to_lowercase();
-        if head.contains("charset=gbk") || head.contains("charset=\"gbk\"") || head.contains("charset=gb2312") {
+        if head.contains("charset=gbk")
+            || head.contains("charset=\"gbk\"")
+            || head.contains("charset=gb2312")
+        {
             is_gbk = true;
         }
     }
@@ -136,11 +145,14 @@ pub fn parse_toc(html: &str, base_url: &str) -> Vec<ChapterEntry> {
             continue;
         }
         let full_url = if let Some(b) = &base {
-            b.join(raw_href).map(|u| u.to_string()).unwrap_or_else(|_| raw_href.to_string())
+            b.join(raw_href)
+                .map_or_else(|_| raw_href.to_string(), |u| u.to_string())
         } else {
             raw_href.to_string()
         };
-        let chapter_num = num_re.captures(&raw_title).and_then(|c| c[1].parse::<u32>().ok());
+        let chapter_num = num_re
+            .captures(&raw_title)
+            .and_then(|c| c[1].parse::<u32>().ok());
         entries.push(ChapterEntry {
             index: idx,
             title: raw_title,
@@ -211,7 +223,9 @@ fn find_chapter(
 
 pub fn extract_content_text(html: &str) -> (String, Vec<String>) {
     let content_re = Regex::new(r#"(?is)<div[^>]+id=["']content["'][^>]*>(.*?)</div>"#).unwrap();
-    let class_content_re = Regex::new(r#"(?is)<div[^>]+class=["'][^"']*content[^"']*["'][^>]*>(.*?)</div>"#).unwrap();
+    let class_content_re =
+        Regex::new(r#"(?is)<div[^>]+class=["'][^"']*content[^"']*["'][^>]*>(.*?)</div>"#)
+            .expect("content-extraction regex is a compile-time constant");
     let body_html = if let Some(m) = content_re.captures(html) {
         m[1].to_string()
     } else if let Some(m) = class_content_re.captures(html) {
@@ -270,7 +284,9 @@ pub fn detect_anti_theft_smells(text: &str) -> Vec<String> {
     ];
     for p in antonym_patterns {
         if text.contains(p) {
-            smells.push(format!("antonym_antitheft: found suspicious inverted phrase '{p}'"));
+            smells.push(format!(
+                "antonym_antitheft: found suspicious inverted phrase '{p}'"
+            ));
             break;
         }
     }
@@ -293,7 +309,10 @@ pub fn detect_anti_theft_smells(text: &str) -> Vec<String> {
 
     // 3. Truncation
     if text.chars().count() < 300 {
-        smells.push(format!("truncated: length only {} chars (<300)", text.chars().count()));
+        smells.push(format!(
+            "truncated: length only {} chars (<300)",
+            text.chars().count()
+        ));
     }
 
     smells
@@ -319,7 +338,10 @@ fn inspect_chapter(
     let next_page = next_page_re.captures(&content).and_then(|c| {
         let raw = c[1].trim();
         if raw.contains('_') && (raw.ends_with(".html") || raw.ends_with(".htm")) {
-            Url::parse(&base_url).ok().and_then(|b| b.join(raw).ok()).map(|u| u.to_string())
+            Url::parse(&base_url)
+                .ok()
+                .and_then(|b| b.join(raw).ok())
+                .map(|u| u.to_string())
         } else {
             None
         }
@@ -387,6 +409,9 @@ mod tests {
         </div>
         "#;
         let (_, lines) = extract_content_text(html);
-        assert_eq!(lines, vec!["第一段文本内容。", "第二段文本内容。", "换行文本。"]);
+        assert_eq!(
+            lines,
+            vec!["第一段文本内容。", "第二段文本内容。", "换行文本。"]
+        );
     }
 }

@@ -12,3 +12,6 @@ source_patch = { workspace = true }
 source_pattern = { workspace = true }
 source_identify = { workspace = true }
 source_adapters = { workspace = true }
+
+[lints]
+workspace = true

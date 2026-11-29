@@ -1,0 +1,5 @@
+# Code Quality Standards — rustfmt configuration
+# See: docs/code-quality-standards.md §3.4
+#
+# Uses defaults. max_width = 100 matches the line-length convention.
+max_width = 100

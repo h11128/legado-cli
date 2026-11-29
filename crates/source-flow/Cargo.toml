@@ -13,3 +13,6 @@ source_migrate = { workspace = true }
 source_video = { workspace = true }
 source_spine = { workspace = true }
 source_closeout = { workspace = true }
+
+[lints]
+workspace = true

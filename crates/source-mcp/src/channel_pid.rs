@@ -22,7 +22,8 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Win32: OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION). Dead PID → null handle.
+/// Win32: `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`. Dead PID → null handle.
+#[allow(unsafe_code)] // OpenProcess/CloseHandle are FFI; see the comment above
 #[cfg(windows)]
 fn windows_pid_alive(pid: u32) -> bool {
     #[link(name = "kernel32")]

@@ -21,3 +21,6 @@ chrono = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 source_adapters = { workspace = true }
+
+[lints]
+workspace = true

@@ -18,7 +18,11 @@ fn source_cli() -> PathBuf {
     if let Ok(p) = std::env::var("LEGADO_SOURCE_CLI") {
         return PathBuf::from(p);
     }
-    let name = if cfg!(windows) { "source-cli.exe" } else { "source-cli" };
+    let name = if cfg!(windows) {
+        "source-cli.exe"
+    } else {
+        "source-cli"
+    };
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join(name)))
