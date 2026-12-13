@@ -2,7 +2,7 @@
 
 ## Source of truth
 
-`E:/shared-skills/legado-book-source/SKILL.md`
+`E:/Projects/agent-harness/rules/legado-book-source/SKILL.md`
 
 Keep agent copies byte-identical to the SOT (same pattern as `pe-task-runner`).
 
@@ -39,9 +39,9 @@ Keep agent copies byte-identical to the SOT (same pattern as `pe-task-runner`).
 ## Re-sync after SOT edits
 
 ```bash
-# SOT in E:/shared-skills
+# SOT in E:/Projects/agent-harness/rules
 for skill in legado-book-source legado-book-source-repair; do
-  SOT="E:/shared-skills/$skill/SKILL.md"
+  SOT="E:/Projects/agent-harness/rules/$skill/SKILL.md"
   cp "$SOT" "$HOME/.claude/skills/$skill/SKILL.md" 2>/dev/null || true
   cp "$SOT" "$HOME/.codex/skills/$skill/SKILL.md" 2>/dev/null || true
   cp "$SOT" "$HOME/.cursor/skills/$skill/SKILL.md" 2>/dev/null || true

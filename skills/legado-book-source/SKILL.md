@@ -14,7 +14,7 @@ metadata:
     related_skills: [legado-book-source-repair]
 ---
 
-<!-- SOT: E:\shared-skills\legado-book-source\SKILL.md
+<!-- SOT: E:\Projects\agent-harness\rules\legado-book-source\SKILL.md
      Distributed to:
        - Claude Code: ~/.claude/skills/legado-book-source/
        - Codex: ~/.codex/skills/legado-book-source/
